@@ -1,0 +1,59 @@
+name: Deploy to VPS
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy application
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate deployment secrets
+        shell: bash
+        run: |
+          test -n "${{ secrets.VPS_HOST }}" || (echo "Missing VPS_HOST" && exit 1)
+          test -n "${{ secrets.VPS_USER }}" || (echo "Missing VPS_USER" && exit 1)
+          test -n "${{ secrets.VPS_SSH_KEY }}" || (echo "Missing VPS_SSH_KEY" && exit 1)
+          test -n "${{ secrets.VPS_DEPLOY_PATH }}" || (echo "Missing VPS_DEPLOY_PATH" && exit 1)
+
+      - name: Configure SSH
+        shell: bash
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Deploy over SSH
+        shell: bash
+        run: |
+          ssh -i ~/.ssh/deploy_key "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" <<'REMOTE'
+            set -euo pipefail
+            cd "${{ secrets.VPS_DEPLOY_PATH }}"
+            git fetch origin main
+            git reset --hard origin/main
+            if [[ -f docker-compose.yml ]]; then
+              docker compose up -d --build
+            elif [[ -f package.json ]]; then
+              npm ci
+              npm run build --if-present
+              if command -v pm2 >/dev/null 2>&1 && [[ -f ecosystem.config.js ]]; then
+                pm2 reload ecosystem.config.js --env production
+              else
+                echo "Build completed. Add docker-compose.yml or ecosystem.config.js to restart the app automatically."
+              fi
+            else
+              echo "No deployable app files found yet. Deployment pipeline is ready for the future app scaffold."
+            fi
+          REMOTE
